@@ -1,0 +1,81 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'eshwaarraw@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidSegment(seg) {
+      return seg is string
+        && seg.size() >= 1
+        && seg.size() <= 128
+        && seg.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isValidUploadSizeAndType() {
+      return request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('application/pdf')
+          || request.resource.contentType.matches('image/.*')
+        );
+    }
+
+    // Credit Report PDFs scoped by customerUid / customerId
+    match /credit_reports/{customerScope}/{fileName} {
+      allow read: if isSignedIn()
+        && isValidSegment(customerScope)
+        && isValidSegment(fileName)
+        && (
+          isOwnerAdminEmail()
+          || request.auth.uid == customerScope
+          || resource.metadata.customerUid == request.auth.uid
+          || (resource.metadata.customerEmail != null && resource.metadata.customerEmail == request.auth.token.email.lower())
+          || resource.metadata.partnerUid == request.auth.uid
+          || resource.metadata.uploadedByUid == request.auth.uid
+        );
+      allow write: if isSignedIn()
+        && resource == null
+        && isValidSegment(customerScope)
+        && isValidSegment(fileName)
+        && isValidUploadSizeAndType()
+        && request.resource.metadata.uploadedByUid == request.auth.uid
+        && (
+          isOwnerAdminEmail()
+          || request.auth.uid != customerScope
+        );
+    }
+
+    // Customer & Advisor Supporting Documents scoped by customerUid / customerId
+    match /customer_documents/{customerScope}/{fileName} {
+      allow read: if isSignedIn()
+        && isValidSegment(customerScope)
+        && isValidSegment(fileName)
+        && (
+          isOwnerAdminEmail()
+          || request.auth.uid == customerScope
+          || resource.metadata.customerUid == request.auth.uid
+          || (resource.metadata.customerEmail != null && resource.metadata.customerEmail == request.auth.token.email.lower())
+          || resource.metadata.partnerUid == request.auth.uid
+          || resource.metadata.uploadedByUid == request.auth.uid
+        );
+      allow write: if isSignedIn()
+        && resource == null
+        && isValidSegment(customerScope)
+        && isValidSegment(fileName)
+        && isValidUploadSizeAndType()
+        && request.resource.metadata.uploadedByUid == request.auth.uid;
+    }
+  }
+}

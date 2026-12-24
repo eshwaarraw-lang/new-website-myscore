@@ -1,0 +1,6 @@
+{
+  "name": "MyscoreIndia Credit Solutions CRM",
+  "description": "Enterprise Credit Advisory, Analysis, Dispute Management & Partner CRM for MyscoreIndia Credit Solutions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

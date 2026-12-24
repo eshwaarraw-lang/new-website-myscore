@@ -1,0 +1,1305 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL SECURITY PRIMITIVES ====================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isOwnerAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'eshwaarraw@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isOwnerAdminEmail()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isActiveEmployee() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isStaff() {
+      return isAdmin() || isActiveEmployee();
+    }
+
+    function isActivePartner() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/partners/$(request.auth.uid))
+        && get(/databases/$(database)/documents/partners/$(request.auth.uid)).data.partnerStatus == 'active';
+    }
+
+    function isLinkedCustomer(customerId) {
+      return isSignedIn()
+        && isValidId(customerId)
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'customer'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.customerId == customerId;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'designation', 'isActive', 'partnerId', 'customerId', 'employeeId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 3, 160)
+        && isStr(data.fullName, 1, 120)
+        && data.role in ['admin', 'employee', 'partner', 'customer']
+        && data.isActive is bool
+        && isOptStr(data, 'designation', 80)
+        && isOptStr(data, 'partnerId', 128)
+        && isOptStr(data, 'customerId', 128)
+        && isOptStr(data, 'employeeId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'adminCode', 'email', 'fullName', 'designation', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 3, 160)
+        && isStr(data.fullName, 1, 120)
+        && data.isActive is bool
+        && isOptStr(data, 'adminCode', 32)
+        && isOptStr(data, 'designation', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeProfile(data) {
+      return data.keys().hasAll(['uid', 'employeeCode', 'fullName', 'email', 'mobile', 'designation', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'employeeCode', 'fullName', 'email', 'mobile', 'designation', 'department', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.employeeCode, 3, 32)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.email, 3, 160)
+        && isStr(data.mobile, 8, 20)
+        && data.designation in ['Sales Executive', 'Credit Analyst', 'Documentation Executive', 'Dispute Executive', 'Customer Support', 'Accounts Executive', 'Team Manager']
+        && data.status in ['active', 'suspended']
+        && isOptStr(data, 'department', 80)
+        && isOptStr(data, 'createdByUid', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeInvite(data) {
+      return data.keys().hasAll(['employeeCode', 'fullName', 'email', 'mobile', 'designation', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['employeeCode', 'fullName', 'email', 'mobile', 'designation', 'department', 'status', 'claimedByUid', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeCode, 3, 32)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.email, 3, 160)
+        && isStr(data.mobile, 8, 20)
+        && data.designation in ['Sales Executive', 'Credit Analyst', 'Documentation Executive', 'Dispute Executive', 'Customer Support', 'Accounts Executive', 'Team Manager']
+        && data.status in ['active', 'suspended', 'claimed']
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'department', 80)
+        && isOptStr(data, 'claimedByUid', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasMatchingEmployeeInvite() {
+      let inviteId = request.auth.token.email.lower().replace('[^a-z0-9_\\-]', '_');
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/employee_invites/$(inviteId))
+        && get(/databases/$(database)/documents/employee_invites/$(inviteId)).data.status == 'active'
+        && get(/databases/$(database)/documents/employee_invites/$(inviteId)).data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function employeeMatchesInvite(data) {
+      let inviteId = request.auth.token.email.lower().replace('[^a-z0-9_\\-]', '_');
+      let inv = get(/databases/$(database)/documents/employee_invites/$(inviteId)).data;
+      return data.designation == inv.designation
+        && data.employeeCode == inv.employeeCode
+        && data.email.lower() == inv.email.lower();
+    }
+
+    function isValidPartnerProfile(data) {
+      return data.keys().hasAll(['partnerCode', 'ownerUid', 'fullName', 'firmName', 'mobile', 'email', 'kycStatus', 'partnerStatus', 'commissionType', 'commissionRate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['partnerCode', 'ownerUid', 'fullName', 'firmName', 'mobile', 'whatsappNumber', 'email', 'panMasked', 'businessAddress', 'state', 'district', 'bankAccountMasked', 'ifscCode', 'kycStatus', 'partnerStatus', 'commissionType', 'commissionRate', 'createdAt', 'updatedAt'])
+        && isStr(data.partnerCode, 3, 32)
+        && isStr(data.ownerUid, 0, 128)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.firmName, 1, 160)
+        && isStr(data.mobile, 8, 20)
+        && isStr(data.email, 3, 160)
+        && data.kycStatus in ['pending', 'verified', 'rejected']
+        && data.partnerStatus in ['pending_approval', 'active', 'suspended']
+        && data.commissionType in ['percentage', 'fixed']
+        && data.commissionRate is number
+        && data.commissionRate >= 0
+        && data.commissionRate <= 100000
+        && isOptStr(data, 'whatsappNumber', 20)
+        && isOptStr(data, 'panMasked', 20)
+        && isOptStr(data, 'businessAddress', 300)
+        && isOptStr(data, 'state', 80)
+        && isOptStr(data, 'district', 80)
+        && isOptStr(data, 'bankAccountMasked', 32)
+        && isOptStr(data, 'ifscCode', 16)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerProfile(data) {
+      return data.keys().hasAll(['customerCode', 'ownerUid', 'fullName', 'mobile', 'email', 'status', 'consentAccepted', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['customerCode', 'ownerUid', 'partnerId', 'partnerUid', 'assignedEmployeeUid', 'fullName', 'mobile', 'whatsappNumber', 'email', 'dob', 'panMasked', 'address', 'state', 'district', 'city', 'pinCode', 'occupation', 'employmentType', 'customerSource', 'registrationDate', 'status', 'notes', 'consentAccepted', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.customerCode, 3, 32)
+        && isStr(data.ownerUid, 0, 128)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.mobile, 8, 20)
+        && isStr(data.email, 3, 160)
+        && data.status in ['active', 'in_analysis', 'dispute_in_progress', 'completed', 'on_hold', 'inactive']
+        && data.consentAccepted is bool
+        && isOptStr(data, 'partnerId', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'assignedEmployeeUid', 128)
+        && isOptStr(data, 'whatsappNumber', 20)
+        && isOptStr(data, 'dob', 20)
+        && isOptStr(data, 'panMasked', 20)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'state', 80)
+        && isOptStr(data, 'district', 80)
+        && isOptStr(data, 'city', 80)
+        && isOptStr(data, 'pinCode', 12)
+        && isOptStr(data, 'occupation', 80)
+        && isOptStr(data, 'employmentType', 40)
+        && isOptStr(data, 'customerSource', 64)
+        && isOptStr(data, 'registrationDate', 20)
+        && isOptStr(data, 'notes', 2000)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeadEnquiry(data) {
+      return data.keys().hasAll(['leadCode', 'createdByUid', 'fullName', 'mobile', 'source', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['leadCode', 'partnerUid', 'assignedEmployeeUid', 'createdByUid', 'fullName', 'mobile', 'whatsappNumber', 'email', 'city', 'state', 'source', 'nextFollowupDate', 'status', 'conversationNotes', 'convertedCustomerId', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.leadCode, 3, 32)
+        && isValidId(data.createdByUid)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.mobile, 8, 20)
+        && isStr(data.source, 1, 64)
+        && isStr(data.status, 1, 40)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'assignedEmployeeUid', 128)
+        && isOptStr(data, 'whatsappNumber', 20)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'city', 80)
+        && isOptStr(data, 'state', 80)
+        && isOptStr(data, 'nextFollowupDate', 20)
+        && isOptStr(data, 'conversationNotes', 2000)
+        && isOptStr(data, 'convertedCustomerId', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServicePackage(data) {
+      return data.keys().hasAll(['packageCode', 'name', 'category', 'basePrice', 'gstPercent', 'validityDays', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['packageCode', 'name', 'category', 'bureausCovered', 'basePrice', 'gstPercent', 'validityDays', 'validityLabel', 'defaultCommissionPercent', 'cashbackGuarantee', 'features', 'isActive', 'createdAt', 'updatedAt'])
+        && isStr(data.packageCode, 2, 32)
+        && isStr(data.name, 1, 120)
+        && isStr(data.category, 1, 64)
+        && data.basePrice is number && data.basePrice >= 0
+        && data.gstPercent is number && data.gstPercent >= 0 && data.gstPercent <= 40
+        && data.validityDays is number && data.validityDays >= 1
+        && data.isActive is bool
+        && isOptStr(data, 'bureausCovered', 80)
+        && isOptStr(data, 'validityLabel', 64)
+        && (!('defaultCommissionPercent' in data) || (data.defaultCommissionPercent is number && data.defaultCommissionPercent >= 0 && data.defaultCommissionPercent <= 100))
+        && isOptBool(data, 'cashbackGuarantee')
+        && (!('features' in data) || (data.features is list && data.features.size() <= 25 && (data.features.size() == 0 || data.features[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['subscriptionCode', 'customerId', 'packageId', 'packageAmount', 'gstAmount', 'totalAmount', 'paymentStatus', 'serviceStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['subscriptionCode', 'customerId', 'customerUid', 'partnerUid', 'packageId', 'packageName', 'packageAmount', 'discountAmount', 'gstAmount', 'totalAmount', 'startDate', 'expiryDate', 'paymentStatus', 'serviceStatus', 'createdByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.subscriptionCode, 3, 32)
+        && isValidId(data.customerId)
+        && isValidId(data.packageId)
+        && data.packageAmount is number && data.packageAmount >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.paymentStatus in ['pending', 'paid', 'refunded']
+        && data.serviceStatus in ['active', 'completed', 'expired', 'cancelled']
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'packageName', 120)
+        && (!('discountAmount' in data) || data.discountAmount is number)
+        && isOptStr(data, 'startDate', 20)
+        && isOptStr(data, 'expiryDate', 20)
+        && isOptStr(data, 'createdByUid', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCreditReport(data) {
+      return data.keys().hasAll(['reportCode', 'customerId', 'bureauName', 'reportDate', 'referenceNumber', 'versionNumber', 'allowCustomerDownload', 'uploadedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['reportCode', 'customerId', 'customerUid', 'partnerUid', 'bureauName', 'reportDate', 'referenceNumber', 'creditScore', 'versionNumber', 'fileName', 'storagePath', 'allowCustomerDownload', 'uploadedByUid', 'notes', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.reportCode, 3, 32)
+        && isValidId(data.customerId)
+        && data.bureauName in ['TransUnion CIBIL', 'Experian', 'Equifax', 'CRIF High Mark']
+        && isStr(data.reportDate, 4, 20)
+        && isStr(data.referenceNumber, 1, 64)
+        && data.versionNumber is number && data.versionNumber >= 1
+        && data.allowCustomerDownload is bool
+        && isValidId(data.uploadedByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && (!('creditScore' in data) || data.creditScore == null || (data.creditScore is number && data.creditScore >= 300 && data.creditScore <= 900))
+        && isOptStr(data, 'fileName', 200)
+        && isOptStr(data, 'storagePath', 400)
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCreditAccount(data) {
+      return data.keys().hasAll(['creditReportId', 'customerId', 'bankName', 'accountNumberMasked', 'accountCategory', 'accountStatus', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['creditReportId', 'customerId', 'customerUid', 'partnerUid', 'bankName', 'accountNumberMasked', 'accountCategory', 'ownership', 'accountStatus', 'paymentStatus', 'sanctionedAmount', 'currentBalance', 'overdueAmount', 'totalWrittenOff', 'settledAmount', 'suitFiledStatus', 'dpdHistory', 'lastPaymentDate', 'remarks', 'createdByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidId(data.creditReportId)
+        && isValidId(data.customerId)
+        && isStr(data.bankName, 1, 120)
+        && isStr(data.accountNumberMasked, 1, 40)
+        && isStr(data.accountCategory, 1, 64)
+        && isStr(data.accountStatus, 1, 32)
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'ownership', 32)
+        && isOptStr(data, 'paymentStatus', 64)
+        && (!('sanctionedAmount' in data) || data.sanctionedAmount is number)
+        && (!('currentBalance' in data) || data.currentBalance is number)
+        && (!('overdueAmount' in data) || data.overdueAmount is number)
+        && (!('totalWrittenOff' in data) || data.totalWrittenOff is number)
+        && (!('settledAmount' in data) || data.settledAmount is number)
+        && isOptStr(data, 'suitFiledStatus', 64)
+        && isOptStr(data, 'dpdHistory', 120)
+        && isOptStr(data, 'lastPaymentDate', 20)
+        && isOptStr(data, 'remarks', 1000)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReportAnalysis(data) {
+      return data.keys().hasAll(['analysisCode', 'creditReportId', 'customerId', 'analystUid', 'summaryObservations', 'recommendations', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['analysisCode', 'creditReportId', 'customerId', 'customerUid', 'partnerUid', 'analystUid', 'reportTitle', 'reportDate', 'fileName', 'storagePath', 'summaryObservations', 'recommendations', 'totalAccountsReviewed', 'totalErrorsIdentified', 'allowCustomerDownload', 'status', 'errors', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.analysisCode, 3, 32)
+        && isValidId(data.creditReportId)
+        && isValidId(data.customerId)
+        && isValidId(data.analystUid)
+        && isOptStr(data, 'reportTitle', 160)
+        && isOptStr(data, 'reportDate', 20)
+        && isOptStr(data, 'fileName', 200)
+        && isOptStr(data, 'storagePath', 400)
+        && isStr(data.summaryObservations, 1, 4000)
+        && isStr(data.recommendations, 1, 4000)
+        && data.status in ['draft', 'in_review', 'completed']
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && (!('totalAccountsReviewed' in data) || data.totalAccountsReviewed is number)
+        && (!('totalErrorsIdentified' in data) || data.totalErrorsIdentified is number)
+        && isOptBool(data, 'allowCustomerDownload')
+        && (!('errors' in data) || (data.errors is list && data.errors.size() <= 30 && (data.errors.size() == 0 || data.errors[0] is map)))
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBureauDisputeUpdate(data) {
+      return data.keys().hasAll(['updateCode', 'customerId', 'bureauName', 'statusDate', 'disputeStatus', 'remarks', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['updateCode', 'customerId', 'customerUid', 'customerName', 'partnerUid', 'bureauName', 'statusDate', 'disputeStatus', 'referenceNumber', 'remarks', 'updatedByUid', 'updatedByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.updateCode, 3, 32)
+        && isValidId(data.customerId)
+        && data.bureauName in ['TransUnion CIBIL', 'Experian', 'Equifax', 'CRIF High Mark']
+        && isStr(data.statusDate, 4, 20)
+        && isStr(data.disputeStatus, 1, 64)
+        && isStr(data.remarks, 1, 2000)
+        && isValidId(data.updatedByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'customerName', 120)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'referenceNumber', 80)
+        && isOptStr(data, 'updatedByName', 120)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDispute(data) {
+      return data.keys().hasAll(['disputeCode', 'customerId', 'bureauName', 'bankName', 'loanAccountMasked', 'disputeCategory', 'status', 'submissionConfirmed', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['disputeCode', 'customerId', 'customerUid', 'partnerUid', 'bureauName', 'bankName', 'loanAccountMasked', 'disputeCategory', 'existingReportStatus', 'expectedCorrection', 'disputeLetterContent', 'status', 'submissionConfirmed', 'submissionDate', 'submittedByRole', 'referenceNumber', 'responseDate', 'resolutionRemarks', 'createdByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.disputeCode, 3, 32)
+        && isValidId(data.customerId)
+        && isStr(data.bureauName, 2, 40)
+        && isStr(data.bankName, 1, 120)
+        && isStr(data.loanAccountMasked, 1, 40)
+        && isStr(data.disputeCategory, 1, 80)
+        && isStr(data.status, 1, 64)
+        && data.submissionConfirmed is bool
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'existingReportStatus', 200)
+        && isOptStr(data, 'expectedCorrection', 500)
+        && isOptStr(data, 'disputeLetterContent', 12000)
+        && isOptStr(data, 'submissionDate', 20)
+        && isOptStr(data, 'submittedByRole', 64)
+        && isOptStr(data, 'referenceNumber', 80)
+        && isOptStr(data, 'responseDate', 20)
+        && isOptStr(data, 'resolutionRemarks', 2000)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerDocument(data) {
+      return data.keys().hasAll(['customerId', 'uploadedByUid', 'uploadedByRole', 'documentType', 'title', 'verificationStatus', 'allowCustomerDownload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['customerId', 'customerUid', 'partnerUid', 'uploadedByUid', 'uploadedByRole', 'documentType', 'title', 'fileName', 'storagePath', 'verificationStatus', 'allowCustomerDownload', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidId(data.customerId)
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByRole in ['admin', 'employee', 'partner', 'customer']
+        && isStr(data.documentType, 1, 64)
+        && isStr(data.title, 1, 160)
+        && data.verificationStatus in ['pending', 'verified', 'rejected']
+        && data.allowCustomerDownload is bool
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'fileName', 200)
+        && isOptStr(data, 'storagePath', 400)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['paymentCode', 'customerId', 'amount', 'gstAmount', 'totalAmount', 'paymentMode', 'transactionReference', 'paymentDate', 'verificationStatus', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['paymentCode', 'customerId', 'customerUid', 'partnerUid', 'subscriptionId', 'amount', 'gstAmount', 'totalAmount', 'paymentMode', 'transactionReference', 'paymentDate', 'verificationStatus', 'verifiedByUid', 'notes', 'createdByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.paymentCode, 3, 32)
+        && isValidId(data.customerId)
+        && data.amount is number && data.amount >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && isStr(data.paymentMode, 1, 40)
+        && isStr(data.transactionReference, 1, 120)
+        && isStr(data.paymentDate, 4, 20)
+        && data.verificationStatus in ['pending', 'verified', 'rejected', 'refunded']
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && isOptStr(data, 'subscriptionId', 128)
+        && isOptStr(data, 'verifiedByUid', 128)
+        && isOptStr(data, 'notes', 500)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['invoiceNumber', 'paymentId', 'customerId', 'subtotal', 'totalAmount', 'status', 'issuedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceNumber', 'paymentId', 'customerId', 'customerUid', 'customerName', 'subtotal', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalAmount', 'status', 'issuedAt', 'issuedByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.invoiceNumber, 3, 40)
+        && isValidId(data.paymentId)
+        && isValidId(data.customerId)
+        && data.subtotal is number && data.subtotal >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status in ['issued', 'cancelled', 'refunded']
+        && isStr(data.issuedAt, 4, 40)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'customerName', 120)
+        && (!('cgstAmount' in data) || data.cgstAmount is number)
+        && (!('sgstAmount' in data) || data.sgstAmount is number)
+        && (!('igstAmount' in data) || data.igstAmount is number)
+        && isOptStr(data, 'issuedByUid', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRefund(data) {
+      return data.keys().hasAll(['refundCode', 'paymentId', 'customerId', 'refundAmount', 'reason', 'status', 'approvedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['refundCode', 'paymentId', 'customerId', 'customerUid', 'refundAmount', 'reason', 'status', 'referenceNumber', 'approvedByUid', 'createdAt', 'updatedAt'])
+        && isStr(data.refundCode, 3, 32)
+        && isValidId(data.paymentId)
+        && isValidId(data.customerId)
+        && data.refundAmount is number && data.refundAmount > 0
+        && isStr(data.reason, 1, 500)
+        && data.status in ['approved', 'processed', 'rejected']
+        && isValidId(data.approvedByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'referenceNumber', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommission(data) {
+      return data.keys().hasAll(['commissionCode', 'partnerId', 'partnerUid', 'customerId', 'paymentId', 'baseAmount', 'commissionRate', 'commissionAmount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['commissionCode', 'partnerId', 'partnerUid', 'customerId', 'paymentId', 'baseAmount', 'commissionRate', 'commissionAmount', 'status', 'payoutMode', 'payoutReference', 'payoutDate', 'approvedByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.commissionCode, 3, 32)
+        && isValidId(data.partnerId)
+        && isValidId(data.partnerUid)
+        && isValidId(data.customerId)
+        && isValidId(data.paymentId)
+        && data.baseAmount is number && data.baseAmount >= 0
+        && data.commissionRate is number && data.commissionRate >= 0
+        && data.commissionAmount is number && data.commissionAmount >= 0
+        && data.status in ['pending', 'approved', 'paid', 'reversed']
+        && isOptStr(data, 'payoutMode', 40)
+        && isOptStr(data, 'payoutReference', 80)
+        && isOptStr(data, 'payoutDate', 20)
+        && isOptStr(data, 'approvedByUid', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['taskCode', 'title', 'category', 'priority', 'dueDate', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['taskCode', 'title', 'category', 'customerId', 'assignedEmployeeUid', 'priority', 'dueDate', 'status', 'description', 'completionNotes', 'createdByUid', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.taskCode, 3, 32)
+        && isStr(data.title, 1, 160)
+        && isStr(data.category, 1, 64)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && isStr(data.dueDate, 4, 20)
+        && data.status in ['pending', 'in_progress', 'completed', 'cancelled']
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'customerId', 128)
+        && isOptStr(data, 'assignedEmployeeUid', 128)
+        && isOptStr(data, 'description', 1500)
+        && isOptStr(data, 'completionNotes', 1000)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFollowup(data) {
+      return data.keys().hasAll(['customerId', 'followupType', 'scheduledDate', 'status', 'conversationSummary', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['customerId', 'customerUid', 'partnerUid', 'followupType', 'scheduledDate', 'status', 'conversationSummary', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.customerId)
+        && isStr(data.followupType, 1, 40)
+        && isStr(data.scheduledDate, 4, 20)
+        && data.status in ['pending', 'completed', 'missed']
+        && isStr(data.conversationSummary, 1, 2000)
+        && isValidId(data.createdByUid)
+        && isOptStr(data, 'customerUid', 128)
+        && isOptStr(data, 'partnerUid', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['ticketNumber', 'createdByUid', 'creatorRole', 'subject', 'category', 'priority', 'status', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ticketNumber', 'createdByUid', 'creatorRole', 'subject', 'category', 'priority', 'status', 'description', 'createdAt', 'updatedAt'])
+        && isStr(data.ticketNumber, 3, 32)
+        && isValidId(data.createdByUid)
+        && data.creatorRole in ['admin', 'employee', 'partner', 'customer']
+        && isStr(data.subject, 1, 180)
+        && isStr(data.category, 1, 64)
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Closed']
+        && isStr(data.description, 1, 3000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['targetRole', 'title', 'message', 'isRead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userUid', 'targetRole', 'eventType', 'title', 'message', 'isRead', 'createdAt', 'updatedAt'])
+        && data.targetRole in ['admin', 'employee', 'partner', 'customer', 'all']
+        && isStr(data.title, 1, 180)
+        && isStr(data.message, 1, 600)
+        && data.isRead is bool
+        && isOptStr(data, 'userUid', 128)
+        && isOptStr(data, 'eventType', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['userUid', 'action', 'entityType', 'createdAt'])
+        && data.keys().hasOnly(['userUid', 'userEmail', 'userRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && isValidId(data.userUid)
+        && isStr(data.action, 1, 80)
+        && isStr(data.entityType, 1, 64)
+        && isOptStr(data, 'userEmail', 160)
+        && isOptStr(data, 'userRole', 24)
+        && isOptStr(data, 'entityId', 128)
+        && isOptStr(data, 'summary', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSystemSetting(data) {
+      return data.keys().hasAll(['sectionKey', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['sectionKey', 'data', 'updatedByUid', 'updatedAt'])
+        && isStr(data.sectionKey, 1, 64)
+        && data.data is map
+        && isOptStr(data, 'updatedByUid', 128)
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION SECURITY RULES ====================
+
+    // 1. Admins
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(adminId)
+        && isValidAdminProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().uid == adminId
+        && (isAdmin() || (isOwnerAdminEmail() && isOwner(adminId)));
+      allow update: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 2. Users (PII + Role Index — Prevent Self-Assigned Admin/Employee Privilege)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
+      allow list: if isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().uid == userId
+        && (
+          isAdmin()
+          || (isOwnerAdminEmail() && isOwner(userId) && incoming().role == 'admin')
+          || (isOwner(userId) && incoming().role == 'employee' && hasMatchingEmployeeInvite())
+          || (isOwner(userId) && incoming().role == 'partner' && (!('customerId' in incoming()) || incoming().customerId == ''))
+          || (
+            isOwner(userId)
+            && incoming().role == 'customer'
+            && (
+              !('customerId' in incoming())
+              || incoming().customerId == ''
+              || incoming().customerId == userId
+              || (
+                isValidId(incoming().customerId)
+                && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+                && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.ownerUid == request.auth.uid
+              )
+            )
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().isActive == existing().isActive
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 3. Employees (Strictly Admin-created or Claimed via Admin-issued Invite)
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && (isOwner(employeeId) || isStaff());
+      allow list: if isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(employeeId)
+        && isValidEmployeeProfile(incoming())
+        && incoming().uid == employeeId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(employeeId)
+            && incoming().status == 'active'
+            && hasMatchingEmployeeInvite()
+            && employeeMatchesInvite(incoming())
+          )
+        );
+      allow update: if isValidId(employeeId)
+        && isAdmin()
+        && isValidEmployeeProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(employeeId) && isAdmin();
+    }
+
+    // 3b. Employee Invites (Admin-created; claimable once by verified matching email)
+    match /employee_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isSignedIn() && existing().email.lower() == request.auth.token.email.lower()));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email);
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidEmployeeInvite(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId)
+        && isValidEmployeeInvite(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && existing().status == 'active'
+            && existing().email.lower() == request.auth.token.email.lower()
+            && incoming().status == 'claimed'
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // 4. Channel Partners (Self-register as pending_approval OR Admin-managed)
+    match /partners/{partnerId} {
+      allow get: if isValidId(partnerId) && (isStaff() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(partnerId)
+        && isSignedIn()
+        && isValidPartnerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            partnerId == request.auth.uid
+            && incoming().ownerUid == request.auth.uid
+            && incoming().kycStatus == 'pending'
+            && incoming().partnerStatus == 'pending_approval'
+          )
+        );
+      allow update: if isValidId(partnerId)
+        && isValidPartnerProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().kycStatus == existing().kycStatus
+            && incoming().partnerStatus == existing().partnerStatus
+            && incoming().commissionType == existing().commissionType
+            && incoming().commissionRate == existing().commissionRate
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mobile', 'whatsappNumber', 'businessAddress', 'ifscCode', 'bankAccountMasked', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(partnerId) && isAdmin();
+    }
+
+    // 5. Customers (Strict Partner Isolation + Customer Self-Isolation + Verified Claiming)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (
+        isStaff()
+        || (isSignedIn() && existing().ownerUid == request.auth.uid)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+        || (isSignedIn() && existing().ownerUid == '' && existing().email == request.auth.token.email)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid)
+        || (isSignedIn() && resource.data.assignedEmployeeUid == request.auth.uid)
+        || (isSignedIn() && resource.data.ownerUid == '' && resource.data.email == request.auth.token.email);
+      allow create: if isValidId(customerId)
+        && isSignedIn()
+        && isValidCustomerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isStaff()
+          || (isActivePartner() && incoming().partnerUid == request.auth.uid)
+          || (
+            incoming().ownerUid == request.auth.uid
+            && incoming().status == 'active'
+            && (!('partnerUid' in incoming()) || incoming().partnerUid == '')
+            && (!('partnerId' in incoming()) || incoming().partnerId == '')
+            && (!('assignedEmployeeUid' in incoming()) || incoming().assignedEmployeeUid == '')
+            && (!('isDemo' in incoming()) || incoming().isDemo == false)
+          )
+        );
+      allow update: if isValidId(customerId)
+        && isValidCustomerProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaff()
+          || (
+            isActivePartner()
+            && existing().partnerUid == request.auth.uid
+            && incoming().partnerUid == existing().partnerUid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mobile', 'whatsappNumber', 'city', 'district', 'state', 'address', 'occupation', 'notes', 'updatedAt'])
+          )
+          || (
+            isSignedIn()
+            && existing().ownerUid == ''
+            && existing().email == request.auth.token.email
+            && incoming().ownerUid == request.auth.uid
+            && incoming().partnerUid == existing().partnerUid
+            && incoming().partnerId == existing().partnerId
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+          || (
+            isSignedIn()
+            && existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mobile', 'whatsappNumber', 'city', 'address', 'occupation', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // 6. Leads & Enquiries
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && (isStaff() || (isSignedIn() && existing().partnerUid == request.auth.uid));
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid)
+        || (isSignedIn() && resource.data.assignedEmployeeUid == request.auth.uid);
+      allow create: if isValidId(leadId)
+        && isSignedIn()
+        && isValidLeadEnquiry(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isStaff() || (isActivePartner() && incoming().partnerUid == request.auth.uid));
+      allow update: if isValidId(leadId)
+        && isValidLeadEnquiry(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaff()
+          || (
+            isActivePartner()
+            && existing().partnerUid == request.auth.uid
+            && existing().status != 'Converted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'nextFollowupDate', 'conversationNotes', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(leadId) && isAdmin();
+    }
+
+    // 7. Official Service Packages Catalog
+    match /service_packages/{packageId} {
+      allow get: if isValidId(packageId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.isActive == true;
+      allow create: if isValidId(packageId)
+        && isAdmin()
+        && isValidServicePackage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(packageId)
+        && isAdmin()
+        && isValidServicePackage(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(packageId) && isAdmin();
+    }
+
+    // 8. Customer Subscriptions
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(subscriptionId)
+        && isValidSubscription(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && exists(/databases/$(database)/documents/service_packages/$(incoming().packageId))
+        && (
+          isStaff()
+          || (isActivePartner() && incoming().partnerUid == request.auth.uid && incoming().paymentStatus == 'pending')
+        );
+      allow update: if isValidId(subscriptionId)
+        && isStaff()
+        && isValidSubscription(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(subscriptionId) && isAdmin();
+    }
+
+    // 9. Manual Credit Reports (No Bureau APIs)
+    match /credit_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isStaff()
+        || ((isSignedIn() && existing().customerUid == request.auth.uid) || isLinkedCustomer(existing().customerId))
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(reportId)
+        && isSignedIn()
+        && isValidCreditReport(incoming())
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && (isStaff() || (isActivePartner() && incoming().partnerUid == request.auth.uid));
+      allow update: if isValidId(reportId)
+        && isStaff()
+        && isValidCreditReport(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 10. Captured Credit Accounts
+    match /credit_accounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(accountId)
+        && isStaff()
+        && isValidCreditAccount(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/credit_reports/$(incoming().creditReportId));
+      allow update: if isValidId(accountId)
+        && isStaff()
+        && isValidCreditAccount(incoming())
+        && incoming().creditReportId == existing().creditReportId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(accountId) && isAdmin();
+    }
+
+    // 11. Manual Report Analyses (Customers restricted to completed + shared analyses)
+    match /report_analyses/{analysisId} {
+      allow get: if isValidId(analysisId) && (
+        isStaff()
+        || (
+          ((isSignedIn() && existing().customerUid == request.auth.uid) || isLinkedCustomer(existing().customerId))
+          && existing().status == 'completed'
+          && (!('allowCustomerDownload' in existing()) || existing().allowCustomerDownload == true)
+        )
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (
+          ((isSignedIn() && resource.data.customerUid == request.auth.uid) || isLinkedCustomer(resource.data.customerId))
+          && resource.data.status == 'completed'
+          && (!('allowCustomerDownload' in resource.data) || resource.data.allowCustomerDownload == true)
+        )
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(analysisId)
+        && isStaff()
+        && isValidReportAnalysis(incoming())
+        && incoming().analystUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && (
+          incoming().creditReportId == 'STANDALONE'
+          || exists(/databases/$(database)/documents/credit_reports/$(incoming().creditReportId))
+        );
+      allow update: if isValidId(analysisId)
+        && isStaff()
+        && isValidReportAnalysis(incoming())
+        && incoming().creditReportId == existing().creditReportId
+        && incoming().analystUid == existing().analystUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(analysisId) && isAdmin();
+    }
+
+    // 12. Dispute Cases
+    match /disputes/{disputeId} {
+      allow get: if isValidId(disputeId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(disputeId)
+        && isStaff()
+        && isValidDispute(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
+      allow update: if isValidId(disputeId)
+        && isStaff()
+        && isValidDispute(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().status != 'Resolved');
+      allow delete: if isValidId(disputeId) && isAdmin();
+    }
+
+    // 13. Customer & Advisor Documents
+    match /customer_documents/{documentId} {
+      allow get: if isValidId(documentId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(documentId)
+        && isSignedIn()
+        && isValidCustomerDocument(incoming())
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && (
+          isStaff()
+          || (isActivePartner() && incoming().partnerUid == request.auth.uid && incoming().verificationStatus == 'pending')
+          || (incoming().customerUid == request.auth.uid && incoming().verificationStatus == 'pending')
+        );
+      allow update: if isValidId(documentId)
+        && isValidCustomerDocument(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaff()
+          || (isAdmin() || (existing().verificationStatus == 'pending' && incoming().uploadedByUid == request.auth.uid && incoming().verificationStatus == existing().verificationStatus && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])))
+        );
+      allow delete: if isValidId(documentId) && isAdmin();
+    }
+
+    // 14. Payments (Verification Restricted to Staff/Admin; Terminal State Locked)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(paymentId)
+        && isSignedIn()
+        && isValidPayment(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && (
+          isStaff()
+          || (isActivePartner() && incoming().partnerUid == request.auth.uid && incoming().verificationStatus == 'pending')
+        );
+      allow update: if isValidId(paymentId)
+        && isStaff()
+        && isValidPayment(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().verificationStatus == 'pending');
+      allow delete: if false;
+    }
+
+    // 15. GST Invoices (Issued by Staff/Admin Only)
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId);
+      allow create: if isValidId(invoiceId)
+        && isStaff()
+        && isValidInvoice(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/payments/$(incoming().paymentId));
+      allow update: if isValidId(invoiceId)
+        && isAdmin()
+        && isValidInvoice(incoming())
+        && incoming().paymentId == existing().paymentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 16. Refunds (Admin Approval Only)
+    match /refunds/{refundId} {
+      allow get: if isValidId(refundId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId);
+      allow create: if isValidId(refundId)
+        && isAdmin()
+        && isValidRefund(incoming())
+        && incoming().approvedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/payments/$(incoming().paymentId));
+      allow update: if isValidId(refundId)
+        && isAdmin()
+        && isValidRefund(incoming())
+        && incoming().paymentId == existing().paymentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 17. Partner Commissions (Partner Read-Only Isolation; Admin-Only Approval/Payout)
+    match /partner_commissions/{commissionId} {
+      allow get: if isValidId(commissionId) && (isStaff() || (isSignedIn() && existing().partnerUid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(commissionId)
+        && isStaff()
+        && isValidCommission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/payments/$(incoming().paymentId));
+      allow update: if isValidId(commissionId)
+        && isAdmin()
+        && isValidCommission(incoming())
+        && incoming().partnerUid == existing().partnerUid
+        && incoming().paymentId == existing().paymentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 18. Tasks
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isStaff();
+      allow list: if isStaff() || (isSignedIn() && resource.data.assignedEmployeeUid == request.auth.uid);
+      allow create: if isValidId(taskId)
+        && isStaff()
+        && isValidTask(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId)
+        && isStaff()
+        && isValidTask(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completionNotes', 'updatedAt'])));
+      allow delete: if isValidId(taskId) && isAdmin();
+    }
+
+    // 19. Followup Communication Logs
+    match /followups/{followupId} {
+      allow get: if isValidId(followupId) && (
+        isStaff()
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId);
+      allow create: if isValidId(followupId)
+        && isStaff()
+        && isValidFollowup(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
+      allow update: if isValidId(followupId)
+        && isStaff()
+        && isValidFollowup(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(followupId) && isAdmin();
+    }
+
+    // 20. Support Tickets
+    match /support_tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isStaff() || (isSignedIn() && existing().createdByUid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.createdByUid == request.auth.uid);
+      allow create: if isValidId(ticketId)
+        && isSignedIn()
+        && isValidSupportTicket(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (isStaff() && existing().status != 'Closed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // 21. Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isStaff() || (isSignedIn() && (existing().userUid == request.auth.uid || existing().targetRole == 'all')));
+      allow list: if isStaff() || (isSignedIn() && (resource.data.userUid == request.auth.uid || resource.data.targetRole == 'all'));
+      allow create: if isValidId(notificationId)
+        && isSignedIn()
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isStaff() || incoming().targetRole == 'admin');
+      allow update: if isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isStaff() || (isSignedIn() && existing().userUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])));
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // 22. Audit Logs (Append-Only, Read Admin Only)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidAuditLog(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 23. System Settings (Admin Write Only)
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidSystemSetting(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSystemSetting(incoming())
+        && incoming().sectionKey == existing().sectionKey
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // 24. Daily / Date-Wise 4 Credit Bureaus Dispute Status Updates
+    match /bureau_dispute_updates/{updateId} {
+      allow get: if isValidId(updateId) && (
+        isStaff()
+        || (isSignedIn() && existing().customerUid == request.auth.uid)
+        || isLinkedCustomer(existing().customerId)
+        || (isSignedIn() && existing().partnerUid == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isLinkedCustomer(resource.data.customerId)
+        || (isSignedIn() && resource.data.partnerUid == request.auth.uid);
+      allow create: if isValidId(updateId)
+        && isStaff()
+        && isValidBureauDisputeUpdate(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
+      allow update: if isValidId(updateId)
+        && isStaff()
+        && isValidBureauDisputeUpdate(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(updateId) && isAdmin();
+    }
+  }
+}
